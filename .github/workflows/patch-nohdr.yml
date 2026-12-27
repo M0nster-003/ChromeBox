@@ -69,14 +69,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="v1.1.39-nohdr-${GITHUB_RUN_NUMBER}"
-          gh release create "$TAG" /tmp/ipk/io.github.sarahahzub.chromium_1.1.39_arm_nohdr.ipk \
-            --title "Chromium Browser 1.1.39 (No HDR)" \
-            --notes "Parche permanente en bin/run.sh con hdr=off (dolby_off=${{ inputs.dolby_off }}, live_off=${{ inputs.live_off }}) para LG OLED C3 / webOS 26." \
-            --latest
-
-          gh release create "$TAG" /tmp/ipk/io.github.sarahahzub.chromium_1.1.39_arm_nohdr.ipk \
-         --repo "$GITHUB_REPOSITORY" \
-         --target "$GITHUB_SHA" \
-         --title "Chromium Browser 1.1.39 (No HDR)" \
-         --notes "Parche permanente en bin/run.sh con hdr=off (dolby_off=${{ inputs.dolby_off }}, live_off=${{ inputs.live_off }}) para LG OLED C3 / webOS 26." \
-         --latest
+          gh release create "$TAG" /tmp/ipk/io.github.sarahahzub.chromium_1.1.39_arm_nohdr.ipk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Chromium Browser 1.1.39 (No HDR)" --notes "Parche permanente en bin/run.sh con hdr=off para LG OLED C3 / webOS 26." --latest
