@@ -3,12 +3,13 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "Modo de video por hardware a probar"
+        description: "Modo de video por hardware (sobrescribe media.opts limpio)"
         type: choice
-        default: export_opaque
+        default: smp_game
         options:
-          - export_opaque
           - smp_game
+          - export_opaque
+          - export_transparent
           - smp_direct
           - hdr_off_only
 permissions:
@@ -34,25 +35,39 @@ jobs:
           path, mode = sys.argv[1], sys.argv[2]
           with open(path, "r", encoding="utf-8") as f:
               s = f.read()
-          needle = 'mkdir -p "$T/tmp"'
-          assert s.count(needle) == 1
-          lines = [
-              needle,
-              '# HW Video Test (keeps v1.1.39-nohdr-5 safe as separate release)',
-              'grep -q "^hdr=" "$T/media.opts" 2>/dev/null || echo "hdr=off" >> "$T/media.opts"',
-              'grep -q "^esaudio=" "$T/media.opts" 2>/dev/null || echo "esaudio=off" >> "$T/media.opts"',
-              'grep -q "^memprofile=" "$T/media.opts" 2>/dev/null || echo "memprofile=full" >> "$T/media.opts"',
-              'unset CN_MEDIA_HDR',
-          ]
-          if mode == "export_opaque":
-              lines.append('export CN_EXPORT_TYPE=3')
-          elif mode == "smp_game":
-              lines.append('grep -q "^smp=" "$T/media.opts" 2>/dev/null || echo "smp=game" >> "$T/media.opts"')
-              lines.append('unset CN_MEDIA_BUFFERED')
+          n1 = 'mkdir -p "$T/tmp"'
+          n2 = 'mkdir -p "$S/profile" "$S/cache"'
+          assert s.count(n1) == 1 and s.count(n2) == 1
+          opts = ["hdr=off", "esaudio=off", "memprofile=full"]
+          extra = []
+          if mode == "smp_game":
+              opts.append("smp=game")
+              extra.append("unset CN_MEDIA_BUFFERED")
           elif mode == "smp_direct":
-              lines.append('grep -q "^smp=" "$T/media.opts" 2>/dev/null || echo "smp=direct" >> "$T/media.opts"')
+              opts.append("smp=direct")
+          elif mode == "export_opaque":
+              extra.append("export CN_EXPORT_TYPE=3")
+          elif mode == "export_transparent":
+              extra.append("export CN_EXPORT_TYPE=2")
+          lines = [
+              n1,
+              '# Clean overwrite media.opts (no stale nohw)',
+              'printf "%s\\n" ' + " ".join(opts) + ' > "$T/media.opts"',
+              'unset CN_MEDIA_HDR',
+          ] + extra
+          log_copy = (
+              n2
+              + '\n(for i in 1 2 3 4; do sleep 15; '
+              + 'cp "$T/media.log" "$S/media-last.log" 2>/dev/null; '
+              + 'cp "$T/hdr.txt" "$S/hdr-last.txt" 2>/dev/null; '
+              + 'cp "$T/profile.txt" "$S/profile-last.txt" 2>/dev/null; '
+              + 'chmod 644 "$S/media-last.log" "$S/hdr-last.txt" "$S/profile-last.txt" 2>/dev/null; '
+              + 'done) &'
+          )
+          s = s.replace(n1, "\n".join(lines), 1)
+          s = s.replace(n2, log_copy, 1)
           with open(path, "w", encoding="utf-8") as f:
-              f.write(s.replace(needle, "\n".join(lines), 1))
+              f.write(s)
           PY
           sudo sh -n "$RUN_SH"
       - name: Reempaquetar IPK
@@ -70,4 +85,4 @@ jobs:
           MODE: ${{ inputs.mode }}
         run: |
           TAG="v1.1.39-hwtest-${MODE}-${GITHUB_RUN_NUMBER}"
-          gh release create "$TAG" "/tmp/ipk/io.github.sarahahzub.chromium_1.1.39_arm_${MODE}.ipk" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Chromium 1.1.39 HW Test (${MODE})" --notes "Prueba de video por hardware (${MODE}) con hdr=off y esaudio=off. No reemplaza v1.1.39-nohdr-5." --latest=false
+          gh release create "$TAG" "/tmp/ipk/io.github.sarahahzub.chromium_1.1.39_arm_${MODE}.ipk" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Chromium 1.1.39 HW Test (${MODE})" --notes "Prueba limpia (${MODE}): sobrescribe media.opts sin nohw y guarda media-last.log en data/." --latest=false
