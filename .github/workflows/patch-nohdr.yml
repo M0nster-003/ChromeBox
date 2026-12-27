@@ -1,8 +1,11 @@
 name: Patch IPK (No HDR)
-
 on:
   workflow_dispatch:
     inputs:
+      software_video:
+        description: "Video por software (quita pantalla negra)"
+        type: boolean
+        default: true
       dolby_off:
         description: "Añadir también dolby=off"
         type: boolean
@@ -11,10 +14,8 @@ on:
         description: "Añadir también live=off"
         type: boolean
         default: false
-
 permissions:
   contents: write
-
 jobs:
   patch:
     runs-on: ubuntu-latest
@@ -26,25 +27,34 @@ jobs:
           ar x --output=/tmp/ipk /tmp/ipk/orig.ipk
           mkdir -p /tmp/ipk/data
           sudo tar -xzpf /tmp/ipk/data.tar.gz -C /tmp/ipk/data
-
-      - name: Fijar hdr=off en bin/run.sh
+      - name: Parchear bin/run.sh
         env:
+          SW_VIDEO: ${{ inputs.software_video }}
           DOLBY_OFF: ${{ inputs.dolby_off }}
           LIVE_OFF: ${{ inputs.live_off }}
         run: |
           RUN_SH="/tmp/ipk/data/usr/palm/applications/io.github.sarahahzub.chromium/bin/run.sh"
-          sudo python3 - "$RUN_SH" "$DOLBY_OFF" "$LIVE_OFF" <<'PY'
+          sudo python3 - "$RUN_SH" "$SW_VIDEO" "$DOLBY_OFF" "$LIVE_OFF" <<'PY'
           import sys
-          path, dolby_off, live_off = sys.argv[1], sys.argv[2] == "true", sys.argv[3] == "true"
+          path = sys.argv[1]
+          sw = sys.argv[2] == "true"
+          dolby_off = sys.argv[3] == "true"
+          live_off = sys.argv[4] == "true"
           with open(path, "r", encoding="utf-8") as f:
               s = f.read()
           needle = 'mkdir -p "$T/tmp"'
-          assert s.count(needle) == 1, f"Se esperaba 1 coincidencia, encontradas {s.count(needle)}"
+          assert s.count(needle) == 1
           lines = [
               needle,
               '# Permanent default media.opts flags',
               'grep -q "^hdr=" "$T/media.opts" 2>/dev/null || echo "hdr=off" >> "$T/media.opts"',
           ]
+          if sw:
+              lines.extend([
+                  'grep -q "^nohw$" "$T/media.opts" 2>/dev/null || echo "nohw" >> "$T/media.opts"',
+                  'unset CN_MEDIA_SOCK CN_MEDIA_HDR CN_MEDIA_ES_AUDIO CN_MEDIA_LIVE CN_MEDIA_BUFFERED',
+                  'export CN_NDL_API=none',
+              ])
           if dolby_off:
               lines.append('grep -q "^dolby=" "$T/media.opts" 2>/dev/null || echo "dolby=off" >> "$T/media.opts"')
           if live_off:
@@ -53,20 +63,16 @@ jobs:
               f.write(s.replace(needle, "\n".join(lines), 1))
           PY
           sudo sh -n "$RUN_SH"
-          grep -n -C 2 "media.opts" "$RUN_SH" | head -n 12
-
       - name: Reempaquetar IPK
         run: |
           cd /tmp/ipk
           rm -f data.tar.gz
           sudo tar --numeric-owner -czf data.tar.gz -C data usr
           sudo ar rcs /tmp/ipk/io.github.sarahahzub.chromium_1.1.39_arm_nohdr.ipk debian-binary control.tar.gz data.tar.gz
-          ar t /tmp/ipk/io.github.sarahahzub.chromium_1.1.39_arm_nohdr.ipk
           ls -lh /tmp/ipk/io.github.sarahahzub.chromium_1.1.39_arm_nohdr.ipk
-
       - name: Publicar en Releases
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="v1.1.39-nohdr-${GITHUB_RUN_NUMBER}"
-          gh release create "$TAG" /tmp/ipk/io.github.sarahahzub.chromium_1.1.39_arm_nohdr.ipk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Chromium Browser 1.1.39 (No HDR)" --notes "Parche permanente en bin/run.sh con hdr=off para LG OLED C3 / webOS 26." --latest
+          gh release create "$TAG" /tmp/ipk/io.github.sarahahzub.chromium_1.1.39_arm_nohdr.ipk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Chromium Browser 1.1.39 (No HDR / SW Video)" --notes "Parche permanente en bin/run.sh con hdr=off y video por software (nohw / unset CN_MEDIA_SOCK) para webOS 26." --latest
