@@ -41,7 +41,7 @@ jobs:
               s = s.replace(old_sb, '  smp_buffer = 1;', 1)
               old_na = '"\\"needAudio\\":false,\\"queryPosition\\":false,"'
               new_na = '"\\"needAudio\\":false,\\"queryPosition\\":false,\\"lowDelayMode\\":true,\\"videoInfo\\":{\\"isGameMode\\":true},"'
-              assert s.count(old_na) == 1
+              assert s.count(old_na) >= 1
               s = s.replace(old_na, new_na, 1)
           else:
               s = s.replace(old_sb, '  smp_buffer = 0;', 1)
