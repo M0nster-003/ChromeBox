@@ -5,11 +5,10 @@ on:
       mode:
         description: "Modo compilado para webOS 26 (11.2.0)"
         type: choice
-        default: bufferstream_gamemode
+        default: bufferstream_gamemode_lock
         options:
+          - bufferstream_gamemode_lock
           - bufferstream_gamemode
-          - directmedia_keep_game
-          - directmedia_keep_lowdelay
 permissions:
   contents: write
 jobs:
@@ -37,42 +36,22 @@ jobs:
               s = f.read()
           old_sb = '  smp_buffer = strstr(opts, "smp=game") == NULL;'
           assert s.count(old_sb) == 1
-          if mode == "bufferstream_gamemode":
-              s = s.replace(old_sb, '  smp_buffer = 1;', 1)
-              old_na = '"\\"needAudio\\":false,\\"queryPosition\\":false,"'
-              new_na = '"\\"needAudio\\":false,\\"queryPosition\\":false,\\"lowDelayMode\\":true,\\"videoInfo\\":{\\"isGameMode\\":true},"'
-              assert s.count(old_na) >= 1
-              s = s.replace(old_na, new_na, 1)
-          else:
-              s = s.replace(old_sb, '  smp_buffer = 0;', 1)
-              old_log = '  L("smp load%s: %s", c ? " (BUFFERSTREAM)" : " (NDL\'s game player)", msg);'
-              if mode == "directmedia_keep_game":
-                  key_old, key_new = '\\"lowDelayMode\\":true', '\\"lowDelayMode\\":false'
-                  n_old, n_new = 19, 20
-              else:
-                  key_old, key_new = '\\"isGameMode\\":true', '\\"isGameMode\\":false'
-                  n_old, n_new = 17, 18
-              new_log = (
-                  '  char *g = NULL;\n'
-                  '  if (!c && !live && strstr(msg, "DIRECTMEDIA-ES-PLAYER")) {\n'
-                  '    g = malloc(strlen(msg) + 64);\n'
-                  '    if (g) {\n'
-                  '      const char *src = msg; char *dst = g;\n'
-                  '      while (*src) {\n'
-                  f'        if (!strncmp(src, "{key_old}", {n_old})) {{ memcpy(dst, "{key_new}", {n_new}); dst += {n_new}; src += {n_old}; }}\n'
-                  '        else *dst++ = *src++;\n'
-                  '      }\n'
-                  '      *dst = 0; msg = g;\n'
-                  '    }\n'
+          s = s.replace(old_sb, '  smp_buffer = 1;', 1)
+          old_na = '"\\"needAudio\\":false,\\"queryPosition\\":false,"'
+          new_na = '"\\"needAudio\\":false,\\"queryPosition\\":false,\\"lowDelayMode\\":true,\\"videoInfo\\":{\\"isGameMode\\":true},"'
+          assert s.count(old_na) >= 1
+          s = s.replace(old_na, new_na, 1)
+          if mode == "bufferstream_gamemode_lock":
+              old_open = '  stream_close("reopen");'
+              new_open = (
+                  '  if (loaded && !live && cur_rate > 0 && memcmp(cur_token, o->token, sizeof cur_token) != 0 && mono_ms() - vfeed_ms < 1500) {\n'
+                  '    L("open refused: active video owns decoder (%dx%d, last frame %lld ms ago)", o->width, o->height, mono_ms() - vfeed_ms);\n'
+                  '    return;\n'
                   '  }\n'
-                  f'  L("smp load%s: %s", c ? " (BUFFERSTREAM)" : " ({mode})", msg);'
+                  '  stream_close("reopen");'
               )
-              assert s.count(old_log) == 1
-              s = s.replace(old_log, new_log, 1)
-              old_ret = '  free(c);\n  return r;'
-              new_ret = '  free(c);\n  free(g);\n  return r;'
-              assert s.count(old_ret) == 1
-              s = s.replace(old_ret, new_ret, 1)
+              assert s.count(old_open) == 1
+              s = s.replace(old_open, new_open, 1)
           with open(p, "w", encoding="utf-8") as f:
               f.write(s)
           PY
@@ -105,31 +84,24 @@ jobs:
           sudo cp /tmp/ipk/cnrun /tmp/ipk/data/usr/palm/applications/io.github.sarahahzub.chromium/bin/run
           sudo chmod 755 /tmp/ipk/data/usr/palm/applications/io.github.sarahahzub.chromium/bin/run
       - name: Parchear bin/run.sh
-        env:
-          MODE: ${{ inputs.mode }}
         run: |
           RUN_SH="/tmp/ipk/data/usr/palm/applications/io.github.sarahahzub.chromium/bin/run.sh"
-          sudo python3 - "$RUN_SH" "$MODE" <<'PY'
+          sudo python3 - "$RUN_SH" <<'PY'
           import sys
-          path, mode = sys.argv[1], sys.argv[2]
+          path = sys.argv[1]
           with open(path, "r", encoding="utf-8") as f:
               s = f.read()
           n1 = 'mkdir -p "$T/tmp"'
           n2 = 'mkdir -p "$S/profile" "$S/cache"'
           assert s.count(n1) == 1 and s.count(n2) == 1
-          opts = ["hdr=off", "esaudio=off", "memprofile=full"]
-          extra = []
-          if mode != "bufferstream_gamemode":
-              opts.append("smp=game")
-              extra.append("unset CN_MEDIA_BUFFERED")
           lines = [
               n1,
-              'printf "%s\\n" ' + " ".join(opts) + ' > "$T/media.opts"',
+              'printf "%s\\n" hdr=off esaudio=off memprofile=full > "$T/media.opts"',
               'unset CN_MEDIA_HDR',
-          ] + extra
+          ]
           log_copy = (
               n2
-              + '\n(for i in 1 2 3 4; do sleep 15; '
+              + '\n(while kill -0 $$ 2>/dev/null; do sleep 20; '
               + 'cp "$T/media.log" "$S/media-last.log" 2>/dev/null; '
               + 'chmod 644 "$S/media-last.log" 2>/dev/null; '
               + 'done) &'
@@ -155,4 +127,4 @@ jobs:
           MODE: ${{ inputs.mode }}
         run: |
           TAG="v1.1.39-hwtest-${MODE}-${GITHUB_RUN_NUMBER}"
-          gh release create "$TAG" "/tmp/ipk/io.github.sarahahzub.chromium_1.1.39_arm_${MODE}.ipk" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Chromium 1.1.39 HW Test (${MODE})" --notes "Prueba (${MODE}) para LG OLED C3 / webOS 11.2.0." --latest=false
+          gh release create "$TAG" "/tmp/ipk/io.github.sarahahzub.chromium_1.1.39_arm_${MODE}.ipk" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Chromium 1.1.39 webOS 26 (${MODE})" --notes "BUFFERSTREAM + lowDelayMode/isGameMode + bloqueo de decodificador para LG OLED C3 / webOS 11.2.0." --latest=false
