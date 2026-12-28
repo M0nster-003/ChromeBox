@@ -5,10 +5,10 @@ on:
       mode:
         description: "Modo compilado para webOS 26 (11.2.0)"
         type: choice
-        default: bufferstream_gamemode_lock
+        default: bufferstream_gamemode_lock_nofs
         options:
+          - bufferstream_gamemode_lock_nofs
           - bufferstream_gamemode_lock
-          - bufferstream_gamemode
 permissions:
   contents: write
 jobs:
@@ -29,9 +29,9 @@ jobs:
           MODE: ${{ inputs.mode }}
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi libwayland-dev libwayland-bin > /dev/null
-          python3 - source/package/launcher/cnrun.c "$MODE" <<'PY'
+          python3 - source/package/launcher/cnrun.c <<'PY'
           import sys
-          p, mode = sys.argv[1], sys.argv[2]
+          p = sys.argv[1]
           with open(p, "r", encoding="utf-8") as f:
               s = f.read()
           old_sb = '  smp_buffer = strstr(opts, "smp=game") == NULL;'
@@ -41,30 +41,29 @@ jobs:
           new_na = '"\\"needAudio\\":false,\\"queryPosition\\":false,\\"lowDelayMode\\":true,\\"videoInfo\\":{\\"isGameMode\\":true},"'
           assert s.count(old_na) >= 1
           s = s.replace(old_na, new_na, 1)
-          if mode == "bufferstream_gamemode_lock":
-              old_sc = 'static void stream_close(const char *why) {'
-              new_sc = 'static int cur_audible;\nstatic void stream_close(const char *why) {\n  cur_audible = 0;'
-              assert s.count(old_sc) == 1
-              s = s.replace(old_sc, new_sc, 1)
-              old_open = '  stream_close("reopen");'
-              new_open = (
-                  '  if (loaded && !live && cur_audible && memcmp(cur_token, o->token, sizeof cur_token) != 0 && mono_ms() - vfeed_ms < 1500) {\n'
-                  '    L("open refused: audible video owns decoder (%dx%d, last frame %lld ms ago)", o->width, o->height, mono_ms() - vfeed_ms);\n'
-                  '    return;\n'
-                  '  }\n'
-                  '  stream_close("reopen");'
-              )
-              assert s.count(old_open) == 1
-              s = s.replace(old_open, new_open, 1)
-              old_vf = '    if (type == CN_VIDEO) vfeed_ms = mono_ms();'
-              new_vf = (
-                  '    if (type == CN_VIDEO) vfeed_ms = mono_ms();\n'
-                  '    if (type == CN_AUDIO && !cur_audible && es_vol > 0 && len > 8) {\n'
-                  '      for (uint32_t i = 8; i < len; i++) { if (p[i]) { cur_audible = 1; break; } }\n'
-                  '    }'
-              )
-              assert s.count(old_vf) == 1
-              s = s.replace(old_vf, new_vf, 1)
+          old_sc = 'static void stream_close(const char *why) {'
+          new_sc = 'static int cur_audible;\nstatic void stream_close(const char *why) {\n  cur_audible = 0;'
+          assert s.count(old_sc) == 1
+          s = s.replace(old_sc, new_sc, 1)
+          old_open = '  stream_close("reopen");'
+          new_open = (
+              '  if (loaded && !live && cur_audible && memcmp(cur_token, o->token, sizeof cur_token) != 0 && mono_ms() - vfeed_ms < 1500) {\n'
+              '    L("open refused: audible video owns decoder (%dx%d, last frame %lld ms ago)", o->width, o->height, mono_ms() - vfeed_ms);\n'
+              '    return;\n'
+              '  }\n'
+              '  stream_close("reopen");'
+          )
+          assert s.count(old_open) == 1
+          s = s.replace(old_open, new_open, 1)
+          old_vf = '    if (type == CN_VIDEO) vfeed_ms = mono_ms();'
+          new_vf = (
+              '    if (type == CN_VIDEO) vfeed_ms = mono_ms();\n'
+              '    if (type == CN_AUDIO && !cur_audible && es_vol > 0 && len > 8) {\n'
+              '      for (uint32_t i = 8; i < len; i++) { if (p[i]) { cur_audible = 1; break; } }\n'
+              '    }'
+          )
+          assert s.count(old_vf) == 1
+          s = s.replace(old_vf, new_vf, 1)
           with open(p, "w", encoding="utf-8") as f:
               f.write(s)
           PY
@@ -96,9 +95,12 @@ jobs:
           arm-linux-gnueabi-strip /tmp/ipk/cnrun
           sudo cp /tmp/ipk/cnrun /tmp/ipk/data/usr/palm/applications/io.github.sarahahzub.chromium/bin/run
           sudo chmod 755 /tmp/ipk/data/usr/palm/applications/io.github.sarahahzub.chromium/bin/run
-      - name: Parchear bin/run.sh
+      - name: Parchear bin/run.sh y CSS pantalla completa
+        env:
+          MODE: ${{ inputs.mode }}
         run: |
-          RUN_SH="/tmp/ipk/data/usr/palm/applications/io.github.sarahahzub.chromium/bin/run.sh"
+          APP="/tmp/ipk/data/usr/palm/applications/io.github.sarahahzub.chromium"
+          RUN_SH="$APP/bin/run.sh"
           sudo python3 - "$RUN_SH" <<'PY'
           import sys
           path = sys.argv[1]
@@ -125,6 +127,48 @@ jobs:
               f.write(s)
           PY
           sudo sh -n "$RUN_SH"
+          if [ "$MODE" = "bufferstream_gamemode_lock_nofs" ]; then
+            sudo tee "$APP/ext/tvtools/fs-fix.css" > /dev/null <<'CSS'
+          :fullscreen,
+          :-webkit-full-screen,
+          :fullscreen > *,
+          :-webkit-full-screen > *,
+          :fullscreen video,
+          :fullscreen iframe,
+          :-webkit-full-screen video,
+          :-webkit-full-screen iframe,
+          :fullscreen *:has(> video),
+          :fullscreen *:has(> iframe),
+          :-webkit-full-screen *:has(> video),
+          :-webkit-full-screen *:has(> iframe) {
+            border-radius: 0 !important;
+            -webkit-border-radius: 0 !important;
+            outline: none !important;
+            box-shadow: none !important;
+          }
+          :fullscreen::backdrop,
+          :-webkit-full-screen::backdrop,
+          html:has(:fullscreen),
+          body:has(:fullscreen),
+          html:fullscreen,
+          body:fullscreen,
+          html:-webkit-full-screen,
+          body:-webkit-full-screen {
+            background: #000 !important;
+            background-color: #000 !important;
+            border-radius: 0 !important;
+          }
+          CSS
+            sudo python3 - "$APP/ext/tvtools/manifest.json" <<'PY'
+          import json, sys
+          p = sys.argv[1]
+          with open(p, "r", encoding="utf-8") as f:
+              m = json.load(f)
+          m["content_scripts"][1]["css"] = ["fs-fix.css"]
+          with open(p, "w", encoding="utf-8") as f:
+              json.dump(m, f, indent=2)
+          PY
+          fi
       - name: Reempaquetar IPK
         env:
           MODE: ${{ inputs.mode }}
@@ -140,4 +184,4 @@ jobs:
           MODE: ${{ inputs.mode }}
         run: |
           TAG="v1.1.39-hwtest-${MODE}-${GITHUB_RUN_NUMBER}"
-          gh release create "$TAG" "/tmp/ipk/io.github.sarahahzub.chromium_1.1.39_arm_${MODE}.ipk" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Chromium 1.1.39 webOS 26 (${MODE})" --notes "BUFFERSTREAM + lowDelayMode/isGameMode + bloqueo inteligente por audio real para LG OLED C3 / webOS 11.2.0." --latest=false
+          gh release create "$TAG" "/tmp/ipk/io.github.sarahahzub.chromium_1.1.39_arm_${MODE}.ipk" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Chromium 1.1.39 webOS 26 (${MODE})" --notes "BUFFERSTREAM + lowDelayMode/isGameMode + bloqueo por audio real + fix esquinas pantalla completa." --latest=false
