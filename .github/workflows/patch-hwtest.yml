@@ -3,12 +3,11 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "Modo compilado para webOS 26 (11.2.0)"
+        description: "Versión completa webOS 26 (11.2.0)"
         type: choice
-        default: bufferstream_gamemode_lock_nofs
+        default: webos26_final
         options:
-          - bufferstream_gamemode_lock_nofs
-          - bufferstream_gamemode_lock
+          - webos26_final
 permissions:
   contents: write
 jobs:
@@ -93,9 +92,7 @@ jobs:
           arm-linux-gnueabi-strip /tmp/ipk/cnrun
           sudo cp /tmp/ipk/cnrun /tmp/ipk/data/usr/palm/applications/io.github.sarahahzub.chromium/bin/run
           sudo chmod 755 /tmp/ipk/data/usr/palm/applications/io.github.sarahahzub.chromium/bin/run
-      - name: Parchear bin/run.sh y esquinas en page.js
-        env:
-          MODE: ${{ inputs.mode }}
+      - name: Parchear bin/run.sh y mejoras en page.js
         run: |
           APP="/tmp/ipk/data/usr/palm/applications/io.github.sarahahzub.chromium"
           RUN_SH="$APP/bin/run.sh"
@@ -112,26 +109,38 @@ jobs:
               'printf "%s\\n" hdr=off esaudio=off memprofile=full > "$T/media.opts"',
               'unset CN_MEDIA_HDR',
           ]
-          log_copy = (
+          hook = (
               n2
+              + '\nLS="$S/profile/Local State"'
+              + '\nif [ ! -f "$LS" ]; then'
+              + '\n  echo \'{"chromium_native":{"bad_flags_bar_hidden":true}}\' > "$LS"'
+              + '\nelif grep -q \'"bad_flags_bar_hidden":false\' "$LS"; then'
+              + '\n  sed -i \'s/"bad_flags_bar_hidden":false/"bad_flags_bar_hidden":true/g\' "$LS"'
+              + '\nelif ! grep -q \'"bad_flags_bar_hidden":true\' "$LS"; then'
+              + '\n  if grep -q \'"chromium_native":{\' "$LS"; then'
+              + '\n    sed -i \'s/"chromium_native":{/"chromium_native":{"bad_flags_bar_hidden":true,/\' "$LS"'
+              + '\n  else'
+              + '\n    sed -i \'1s/^{/{"chromium_native":{"bad_flags_bar_hidden":true},/\' "$LS"'
+              + '\n  fi'
+              + '\nfi'
               + '\n(while kill -0 $$ 2>/dev/null; do sleep 20; '
               + 'cp "$T/media.log" "$S/media-last.log" 2>/dev/null; '
               + 'chmod 644 "$S/media-last.log" 2>/dev/null; '
               + 'done) &'
           )
           s = s.replace(n1, "\n".join(lines), 1)
-          s = s.replace(n2, log_copy, 1)
+          s = s.replace(n2, hook, 1)
           with open(path, "w", encoding="utf-8") as f:
               f.write(s)
           PY
           sudo sh -n "$RUN_SH"
-          if [ "$MODE" = "bufferstream_gamemode_lock_nofs" ]; then
-            sudo tee -a "$APP/ext/tvtools/page.js" > /dev/null <<'JS'
+          sudo tee -a "$APP/ext/tvtools/page.js" > /dev/null <<'JS'
 
           (function () {
+            var lastFsExit = 0;
             function cleanFs() {
               var fs = document.fullscreenElement || document.webkitFullscreenElement;
-              if (!fs) return;
+              if (!fs) { lastFsExit = Date.now(); return; }
               fs.style.setProperty("border-radius", "0", "important");
               fs.style.setProperty("outline", "none", "important");
               var vids = fs.querySelectorAll("video,iframe");
@@ -145,9 +154,34 @@ jobs:
             }
             document.addEventListener("fullscreenchange", cleanFs, true);
             document.addEventListener("webkitfullscreenchange", cleanFs, true);
+            window.addEventListener("keydown", function (e) {
+              if (e.key !== "Escape" && e.keyCode !== 27 && e.keyCode !== 461) return;
+              if (document.fullscreenElement || document.webkitFullscreenElement) return;
+              if (Date.now() - lastFsExit < 800) { e.preventDefault(); return; }
+              if (window === window.top) {
+                var canBack = window.navigation ? window.navigation.canGoBack : history.length > 1;
+                if (!canBack) e.preventDefault();
+              }
+            }, false);
+            if (window === window.top && /detodopeliculas/i.test(location.hostname)) {
+              function killBgTrailers() {
+                var hasIframe = !!document.querySelector("iframe");
+                var vs = document.querySelectorAll("video");
+                for (var i = 0; i < vs.length; i++) {
+                  var v = vs[i];
+                  if (v.muted || v.loop || hasIframe) {
+                    try { v.pause(); } catch (e) {}
+                    try { v.removeAttribute("autoplay"); } catch (e) {}
+                    v.style.setProperty("display", "none", "important");
+                    v.style.setProperty("visibility", "hidden", "important");
+                  }
+                }
+              }
+              document.addEventListener("DOMContentLoaded", killBgTrailers);
+              setInterval(killBgTrailers, 2000);
+            }
           })();
           JS
-          fi
       - name: Reempaquetar IPK
         env:
           MODE: ${{ inputs.mode }}
@@ -162,5 +196,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           MODE: ${{ inputs.mode }}
         run: |
-          TAG="v1.1.39-hwtest-${MODE}-${GITHUB_RUN_NUMBER}"
-          gh release create "$TAG" "/tmp/ipk/io.github.sarahahzub.chromium_1.1.39_arm_${MODE}.ipk" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Chromium 1.1.39 webOS 26 (${MODE})" --notes "BUFFERSTREAM + lowDelayMode/isGameMode + bloqueo por audio real + fix ligero de esquinas en pantalla completa." --latest=false
+          TAG="v1.1.39-${MODE}-${GITHUB_RUN_NUMBER}"
+          gh release create "$TAG" "/tmp/ipk/io.github.sarahahzub.chromium_1.1.39_arm_${MODE}.ipk" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Chromium 1.1.39 webOS 26 (${MODE})" --notes "Todo incluido: BUFFERSTREAM + lowDelayMode/isGameMode + bloqueo tráiler + esquinas FS + sin aviso no-sandbox + escudo Atrás + sin tráiler fondo en detodopeliculas." --latest=false
