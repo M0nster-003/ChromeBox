@@ -25,8 +25,6 @@ jobs:
           mkdir -p /tmp/ipk/data
           sudo tar -xzpf /tmp/ipk/data.tar.gz -C /tmp/ipk/data
       - name: Compilar cnrun modificado
-        env:
-          MODE: ${{ inputs.mode }}
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi libwayland-dev libwayland-bin > /dev/null
           python3 - source/package/launcher/cnrun.c <<'PY'
@@ -95,7 +93,7 @@ jobs:
           arm-linux-gnueabi-strip /tmp/ipk/cnrun
           sudo cp /tmp/ipk/cnrun /tmp/ipk/data/usr/palm/applications/io.github.sarahahzub.chromium/bin/run
           sudo chmod 755 /tmp/ipk/data/usr/palm/applications/io.github.sarahahzub.chromium/bin/run
-      - name: Parchear bin/run.sh y CSS pantalla completa
+      - name: Parchear bin/run.sh y esquinas en page.js
         env:
           MODE: ${{ inputs.mode }}
         run: |
@@ -128,46 +126,27 @@ jobs:
           PY
           sudo sh -n "$RUN_SH"
           if [ "$MODE" = "bufferstream_gamemode_lock_nofs" ]; then
-            sudo tee "$APP/ext/tvtools/fs-fix.css" > /dev/null <<'CSS'
-          :fullscreen,
-          :-webkit-full-screen,
-          :fullscreen > *,
-          :-webkit-full-screen > *,
-          :fullscreen video,
-          :fullscreen iframe,
-          :-webkit-full-screen video,
-          :-webkit-full-screen iframe,
-          :fullscreen *:has(> video),
-          :fullscreen *:has(> iframe),
-          :-webkit-full-screen *:has(> video),
-          :-webkit-full-screen *:has(> iframe) {
-            border-radius: 0 !important;
-            -webkit-border-radius: 0 !important;
-            outline: none !important;
-            box-shadow: none !important;
-          }
-          :fullscreen::backdrop,
-          :-webkit-full-screen::backdrop,
-          html:has(:fullscreen),
-          body:has(:fullscreen),
-          html:fullscreen,
-          body:fullscreen,
-          html:-webkit-full-screen,
-          body:-webkit-full-screen {
-            background: #000 !important;
-            background-color: #000 !important;
-            border-radius: 0 !important;
-          }
-          CSS
-            sudo python3 - "$APP/ext/tvtools/manifest.json" <<'PY'
-          import json, sys
-          p = sys.argv[1]
-          with open(p, "r", encoding="utf-8") as f:
-              m = json.load(f)
-          m["content_scripts"][1]["css"] = ["fs-fix.css"]
-          with open(p, "w", encoding="utf-8") as f:
-              json.dump(m, f, indent=2)
-          PY
+            sudo tee -a "$APP/ext/tvtools/page.js" > /dev/null <<'JS'
+
+          (function () {
+            function cleanFs() {
+              var fs = document.fullscreenElement || document.webkitFullscreenElement;
+              if (!fs) return;
+              fs.style.setProperty("border-radius", "0", "important");
+              fs.style.setProperty("outline", "none", "important");
+              var vids = fs.querySelectorAll("video,iframe");
+              for (var i = 0; i < vids.length; i++) {
+                var n = vids[i];
+                for (var d = 0; n && d < 6; d++, n = n.parentElement) {
+                  n.style.setProperty("border-radius", "0", "important");
+                  if (n === fs) break;
+                }
+              }
+            }
+            document.addEventListener("fullscreenchange", cleanFs, true);
+            document.addEventListener("webkitfullscreenchange", cleanFs, true);
+          })();
+          JS
           fi
       - name: Reempaquetar IPK
         env:
@@ -184,4 +163,4 @@ jobs:
           MODE: ${{ inputs.mode }}
         run: |
           TAG="v1.1.39-hwtest-${MODE}-${GITHUB_RUN_NUMBER}"
-          gh release create "$TAG" "/tmp/ipk/io.github.sarahahzub.chromium_1.1.39_arm_${MODE}.ipk" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Chromium 1.1.39 webOS 26 (${MODE})" --notes "BUFFERSTREAM + lowDelayMode/isGameMode + bloqueo por audio real + fix esquinas pantalla completa." --latest=false
+          gh release create "$TAG" "/tmp/ipk/io.github.sarahahzub.chromium_1.1.39_arm_${MODE}.ipk" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Chromium 1.1.39 webOS 26 (${MODE})" --notes "BUFFERSTREAM + lowDelayMode/isGameMode + bloqueo por audio real + fix ligero de esquinas en pantalla completa." --latest=false
