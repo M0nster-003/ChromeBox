@@ -1,21 +1,27 @@
 name: Patch IPK (HW Video Test)
+
 on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "Versión completa webOS 26 (11.2.0)"
+        description: "Modo webOS 26 (11.2.0)"
         type: choice
-        default: webos26_final
+        default: webos26_v2_lowdelay_live
         options:
-          - webos26_final
+          - webos26_v2_lowdelay_live
+          - webos26_v2_gamemode_esaudio
+          - webos26_v2_lowdelay_pcm
+
 permissions:
   contents: write
+
 jobs:
   patch:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repo
         uses: actions/checkout@v4
+
       - name: Descargar IPK original
         run: |
           mkdir -p /tmp/ipk
@@ -23,25 +29,36 @@ jobs:
           ar x --output=/tmp/ipk /tmp/ipk/orig.ipk
           mkdir -p /tmp/ipk/data
           sudo tar -xzpf /tmp/ipk/data.tar.gz -C /tmp/ipk/data
+
       - name: Compilar cnrun modificado
+        env:
+          MODE: ${{ inputs.mode }}
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi libwayland-dev libwayland-bin > /dev/null
           python3 - source/package/launcher/cnrun.c <<'PY'
-          import sys
+          import os, sys
+          mode = os.environ["MODE"]
           p = sys.argv[1]
           with open(p, "r", encoding="utf-8") as f:
               s = f.read()
+
           old_sb = '  smp_buffer = strstr(opts, "smp=game") == NULL;'
           assert s.count(old_sb) == 1
           s = s.replace(old_sb, '  smp_buffer = 1;', 1)
+
           old_na = '"\\"needAudio\\":false,\\"queryPosition\\":false,"'
-          new_na = '"\\"needAudio\\":false,\\"queryPosition\\":false,\\"lowDelayMode\\":true,\\"videoInfo\\":{\\"isGameMode\\":true},"'
           assert s.count(old_na) >= 1
+          if mode == "webos26_v2_gamemode_esaudio":
+              new_na = '"\\"needAudio\\":false,\\"queryPosition\\":false,\\"lowDelayMode\\":true,\\"transmission\\":{\\"contentsType\\":\\"LIVE\\"},\\"videoInfo\\":{\\"isGameMode\\":true},"'
+          else:
+              new_na = '"\\"needAudio\\":false,\\"queryPosition\\":false,\\"lowDelayMode\\":true,\\"transmission\\":{\\"contentsType\\":\\"LIVE\\"},"'
           s = s.replace(old_na, new_na, 1)
+
           old_sc = 'static void stream_close(const char *why) {'
           new_sc = 'static int cur_audible;\nstatic void stream_close(const char *why) {\n  cur_audible = 0;'
           assert s.count(old_sc) == 1
           s = s.replace(old_sc, new_sc, 1)
+
           old_open = '  stream_close("reopen");'
           new_open = (
               '  if (loaded && !live && cur_audible && memcmp(cur_token, o->token, sizeof cur_token) != 0 && mono_ms() - vfeed_ms < 1500) {\n'
@@ -52,15 +69,32 @@ jobs:
           )
           assert s.count(old_open) == 1
           s = s.replace(old_open, new_open, 1)
+
           old_vf = '    if (type == CN_VIDEO) vfeed_ms = mono_ms();'
           new_vf = (
               '    if (type == CN_VIDEO) vfeed_ms = mono_ms();\n'
               '    if (type == CN_AUDIO && !cur_audible && es_vol > 0 && len > 8) {\n'
-              '      for (uint32_t i = 8; i < len; i++) { if (p[i]) { cur_audible = 1; break; } }\n'
+              '      if (es_rewritten) {\n'
+              '        if (es_afeeds >= 20) cur_audible = 1;\n'
+              '      } else {\n'
+              '        for (uint32_t i = 8; i < len; i++) { if (p[i]) { cur_audible = 1; break; } }\n'
+              '      }\n'
               '    }'
           )
           assert s.count(old_vf) == 1
           s = s.replace(old_vf, new_vf, 1)
+
+          old_vol = '    es_vol = nv;'
+          new_vol = '    es_vol = nv;\n    if (nv == 0) cur_audible = 0;'
+          assert s.count(old_vol) == 1
+          s = s.replace(old_vol, new_vol, 1)
+
+          if mode == "webos26_v2_lowdelay_pcm":
+              old_buf = '    if (buffered) setenv("CN_MEDIA_BUFFERED", "1", 1);'
+              new_buf = '    if (buffered) { setenv("CN_MEDIA_BUFFERED", "1", 1); setenv("CN_NDL_AUDIO_LEAD_MS", "150", 1); }'
+              assert s.count(old_buf) == 1
+              s = s.replace(old_buf, new_buf, 1)
+
           with open(p, "w", encoding="utf-8") as f:
               f.write(s)
           PY
@@ -92,21 +126,26 @@ jobs:
           arm-linux-gnueabi-strip /tmp/ipk/cnrun
           sudo cp /tmp/ipk/cnrun /tmp/ipk/data/usr/palm/applications/io.github.sarahahzub.chromium/bin/run
           sudo chmod 755 /tmp/ipk/data/usr/palm/applications/io.github.sarahahzub.chromium/bin/run
+
       - name: Parchear bin/run.sh y mejoras en page.js
+        env:
+          MODE: ${{ inputs.mode }}
         run: |
           APP="/tmp/ipk/data/usr/palm/applications/io.github.sarahahzub.chromium"
           RUN_SH="$APP/bin/run.sh"
           sudo python3 - "$RUN_SH" <<'PY'
-          import sys
+          import os, sys
+          mode = os.environ["MODE"]
           path = sys.argv[1]
           with open(path, "r", encoding="utf-8") as f:
               s = f.read()
           n1 = 'mkdir -p "$T/tmp"'
           n2 = 'mkdir -p "$S/profile" "$S/cache"'
           assert s.count(n1) == 1 and s.count(n2) == 1
+          opts = "hdr=off esaudio=off memprofile=full" if mode == "webos26_v2_lowdelay_pcm" else "hdr=off memprofile=full"
           lines = [
               n1,
-              'printf "%s\\n" hdr=off esaudio=off memprofile=full > "$T/media.opts"',
+              f'printf "%s\\n" {opts} > "$T/media.opts"',
               'unset CN_MEDIA_HDR',
           ]
           hook = (
@@ -135,7 +174,6 @@ jobs:
           PY
           sudo sh -n "$RUN_SH"
           sudo tee -a "$APP/ext/tvtools/page.js" > /dev/null <<'JS'
-
           (function () {
             var lastFsExit = 0;
             function cleanFs() {
@@ -163,25 +201,36 @@ jobs:
                 if (!canBack) e.preventDefault();
               }
             }, false);
-            if (window === window.top && /detodopeliculas/i.test(location.hostname)) {
-              function killBgTrailers() {
-                var hasIframe = !!document.querySelector("iframe");
+            if (/detodopeliculas/i.test(location.hostname)) {
+              function tidyMoviePage() {
+                var isFs = !!(document.fullscreenElement || document.webkitFullscreenElement);
+                var hasIframe = window === window.top && !!document.querySelector("iframe");
                 var vs = document.querySelectorAll("video");
                 for (var i = 0; i < vs.length; i++) {
                   var v = vs[i];
-                  if (v.muted || v.loop || hasIframe) {
+                  if (window === window.top && (v.muted || v.loop || hasIframe)) {
                     try { v.pause(); } catch (e) {}
                     try { v.removeAttribute("autoplay"); } catch (e) {}
                     v.style.setProperty("display", "none", "important");
                     v.style.setProperty("visibility", "hidden", "important");
+                    continue;
+                  }
+                  if (!isFs) {
+                    v.style.setProperty("object-fit", "contain", "important");
+                    v.style.setProperty("border-radius", "0", "important");
+                    var n = v.parentElement;
+                    for (var d = 0; n && d < 4; d++, n = n.parentElement) {
+                      n.style.setProperty("border-radius", "0", "important");
+                    }
                   }
                 }
               }
-              document.addEventListener("DOMContentLoaded", killBgTrailers);
-              setInterval(killBgTrailers, 2000);
+              document.addEventListener("DOMContentLoaded", tidyMoviePage);
+              setInterval(tidyMoviePage, 1500);
             }
           })();
           JS
+
       - name: Reempaquetar IPK
         env:
           MODE: ${{ inputs.mode }}
@@ -191,10 +240,11 @@ jobs:
           sudo tar --numeric-owner -czf data.tar.gz -C data usr
           sudo ar rcs "/tmp/ipk/io.github.sarahahzub.chromium_1.1.39_arm_${MODE}.ipk" debian-binary control.tar.gz data.tar.gz
           ls -lh "/tmp/ipk/io.github.sarahahzub.chromium_1.1.39_arm_${MODE}.ipk"
+
       - name: Publicar release de prueba
         env:
           GH_TOKEN: ${{ github.token }}
           MODE: ${{ inputs.mode }}
         run: |
           TAG="v1.1.39-${MODE}-${GITHUB_RUN_NUMBER}"
-          gh release create "$TAG" "/tmp/ipk/io.github.sarahahzub.chromium_1.1.39_arm_${MODE}.ipk" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Chromium 1.1.39 webOS 26 (${MODE})" --notes "Todo incluido: BUFFERSTREAM + lowDelayMode/isGameMode + bloqueo tráiler + esquinas FS + sin aviso no-sandbox + escudo Atrás + sin tráiler fondo en detodopeliculas." --latest=false
+          gh release create "$TAG" "/tmp/ipk/io.github.sarahahzub.chromium_1.1.39_arm_${MODE}.ipk" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Chromium 1.1.39 webOS 26 (${MODE})" --notes "Fix volumen OSD fijo, desfase A/V (LIVE + esaudio nativo sin isGameMode) y ajuste de video no-FS." --latest=false-repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Chromium 1.1.39 webOS 26 (${MODE})" --notes "Todo incluido: BUFFERSTREAM + lowDelayMode/isGameMode + bloqueo tráiler + esquinas FS + sin aviso no-sandbox + escudo Atrás + sin tráiler fondo en detodopeliculas." --latest=false
