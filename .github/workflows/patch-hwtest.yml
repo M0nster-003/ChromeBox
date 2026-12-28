@@ -3,21 +3,20 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "Modo de video por hardware (sobrescribe media.opts limpio)"
+        description: "Modo a probar en webOS 26 (11.2.0)"
         type: choice
-        default: smp_game
+        default: directmedia_smooth
         options:
-          - smp_game
-          - export_opaque
-          - export_transparent
-          - smp_direct
-          - hdr_off_only
+          - directmedia_smooth
+          - smp_direct_tuned
 permissions:
   contents: write
 jobs:
   patch:
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
       - name: Descargar IPK original
         run: |
           mkdir -p /tmp/ipk
@@ -25,6 +24,47 @@ jobs:
           ar x --output=/tmp/ipk /tmp/ipk/orig.ipk
           mkdir -p /tmp/ipk/data
           sudo tar -xzpf /tmp/ipk/data.tar.gz -C /tmp/ipk/data
+      - name: Compilar cnrun modificado (solo directmedia_smooth)
+        if: ${{ inputs.mode == 'directmedia_smooth' }}
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq libwayland-dev binutils-arm-linux-gnueabi > /dev/null
+          curl -fsSL https://ziglang.org/download/0.13.0/zig-linux-x86_64-0.13.0.tar.xz | tar -xJ -C "$HOME"
+          python3 - source/package/launcher/cnrun.c <<'PY'
+          import sys
+          p = sys.argv[1]
+          with open(p, "r", encoding="utf-8") as f:
+              s = f.read()
+          old1 = '  smp_buffer = strstr(opts, "smp=game") == NULL;'
+          new1 = '  smp_buffer = 0;  // webOS 11.2.0: BUFFERSTREAM black screen, use DIRECTMEDIA-ES-PLAYER'
+          assert s.count(old1) == 1
+          s = s.replace(old1, new1, 1)
+          old2 = '  L("smp load%s: %s", c ? " (BUFFERSTREAM)" : " (NDL\'s game player)", msg);'
+          new2 = '''  char *g = NULL;
+            if (!c && !live && strstr(msg, "DIRECTMEDIA-ES-PLAYER")) {
+              g = malloc(strlen(msg) + 64);
+              if (g) {
+                const char *src = msg; char *dst = g;
+                while (*src) {
+                  if (!strncmp(src, "\\"lowDelayMode\\":true", 19)) { memcpy(dst, "\\"lowDelayMode\\":false", 20); dst += 20; src += 19; }
+                  else if (!strncmp(src, "\\"isGameMode\\":true", 17)) { memcpy(dst, "\\"isGameMode\\":false", 18); dst += 18; src += 17; }
+                  else *dst++ = *src++;
+                }
+                *dst = 0; msg = g;
+              }
+            }
+            L("smp load%s: %s", c ? " (BUFFERSTREAM)" : " (DIRECTMEDIA smooth)", msg);'''
+          assert s.count(old2) == 1
+          s = s.replace(old2, new2, 1)
+          old3 = '  free(c);\n  return r;'
+          new3 = '  free(c);\n  free(g);\n  return r;'
+          assert s.count(old3) == 1
+          s = s.replace(old3, new3, 1)
+          with open(p, "w", encoding="utf-8") as f:
+              f.write(s)
+          PY
+          cd source/package/launcher && ZIG="$HOME/zig-linux-x86_64-0.13.0/zig" OUT=/tmp/ipk/cnrun sh build.sh
+          sudo cp /tmp/ipk/cnrun /tmp/ipk/data/usr/palm/applications/io.github.sarahahzub.chromium/bin/run
+          sudo chmod 755 /tmp/ipk/data/usr/palm/applications/io.github.sarahahzub.chromium/bin/run
       - name: Parchear bin/run.sh
         env:
           MODE: ${{ inputs.mode }}
@@ -40,18 +80,13 @@ jobs:
           assert s.count(n1) == 1 and s.count(n2) == 1
           opts = ["hdr=off", "esaudio=off", "memprofile=full"]
           extra = []
-          if mode == "smp_game":
+          if mode == "directmedia_smooth":
               opts.append("smp=game")
               extra.append("unset CN_MEDIA_BUFFERED")
-          elif mode == "smp_direct":
-              opts.append("smp=direct")
-          elif mode == "export_opaque":
-              extra.append("export CN_EXPORT_TYPE=3")
-          elif mode == "export_transparent":
-              extra.append("export CN_EXPORT_TYPE=2")
+          elif mode == "smp_direct_tuned":
+              opts.extend(["smp=direct", "sfpause=0", "sfseek", "sfplay=first"])
           lines = [
               n1,
-              '# Clean overwrite media.opts (no stale nohw)',
               'printf "%s\\n" ' + " ".join(opts) + ' > "$T/media.opts"',
               'unset CN_MEDIA_HDR',
           ] + extra
@@ -59,9 +94,7 @@ jobs:
               n2
               + '\n(for i in 1 2 3 4; do sleep 15; '
               + 'cp "$T/media.log" "$S/media-last.log" 2>/dev/null; '
-              + 'cp "$T/hdr.txt" "$S/hdr-last.txt" 2>/dev/null; '
-              + 'cp "$T/profile.txt" "$S/profile-last.txt" 2>/dev/null; '
-              + 'chmod 644 "$S/media-last.log" "$S/hdr-last.txt" "$S/profile-last.txt" 2>/dev/null; '
+              + 'chmod 644 "$S/media-last.log" 2>/dev/null; '
               + 'done) &'
           )
           s = s.replace(n1, "\n".join(lines), 1)
@@ -85,4 +118,4 @@ jobs:
           MODE: ${{ inputs.mode }}
         run: |
           TAG="v1.1.39-hwtest-${MODE}-${GITHUB_RUN_NUMBER}"
-          gh release create "$TAG" "/tmp/ipk/io.github.sarahahzub.chromium_1.1.39_arm_${MODE}.ipk" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Chromium 1.1.39 HW Test (${MODE})" --notes "Prueba limpia (${MODE}): sobrescribe media.opts sin nohw y guarda media-last.log en data/." --latest=false
+          gh release create "$TAG" "/tmp/ipk/io.github.sarahahzub.chromium_1.1.39_arm_${MODE}.ipk" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Chromium 1.1.39 HW Test (${MODE})" --notes "Prueba (${MODE}) para LG OLED C3 / webOS 11.2.0 (webOS 26)." --latest=false
