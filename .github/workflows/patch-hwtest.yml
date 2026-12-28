@@ -42,16 +42,29 @@ jobs:
           assert s.count(old_na) >= 1
           s = s.replace(old_na, new_na, 1)
           if mode == "bufferstream_gamemode_lock":
+              old_sc = 'static void stream_close(const char *why) {'
+              new_sc = 'static int cur_audible;\nstatic void stream_close(const char *why) {\n  cur_audible = 0;'
+              assert s.count(old_sc) == 1
+              s = s.replace(old_sc, new_sc, 1)
               old_open = '  stream_close("reopen");'
               new_open = (
-                  '  if (loaded && !live && cur_rate > 0 && memcmp(cur_token, o->token, sizeof cur_token) != 0 && mono_ms() - vfeed_ms < 1500) {\n'
-                  '    L("open refused: active video owns decoder (%dx%d, last frame %lld ms ago)", o->width, o->height, mono_ms() - vfeed_ms);\n'
+                  '  if (loaded && !live && cur_audible && memcmp(cur_token, o->token, sizeof cur_token) != 0 && mono_ms() - vfeed_ms < 1500) {\n'
+                  '    L("open refused: audible video owns decoder (%dx%d, last frame %lld ms ago)", o->width, o->height, mono_ms() - vfeed_ms);\n'
                   '    return;\n'
                   '  }\n'
                   '  stream_close("reopen");'
               )
               assert s.count(old_open) == 1
               s = s.replace(old_open, new_open, 1)
+              old_vf = '    if (type == CN_VIDEO) vfeed_ms = mono_ms();'
+              new_vf = (
+                  '    if (type == CN_VIDEO) vfeed_ms = mono_ms();\n'
+                  '    if (type == CN_AUDIO && !cur_audible && es_vol > 0 && len > 8) {\n'
+                  '      for (uint32_t i = 8; i < len; i++) { if (p[i]) { cur_audible = 1; break; } }\n'
+                  '    }'
+              )
+              assert s.count(old_vf) == 1
+              s = s.replace(old_vf, new_vf, 1)
           with open(p, "w", encoding="utf-8") as f:
               f.write(s)
           PY
@@ -127,4 +140,4 @@ jobs:
           MODE: ${{ inputs.mode }}
         run: |
           TAG="v1.1.39-hwtest-${MODE}-${GITHUB_RUN_NUMBER}"
-          gh release create "$TAG" "/tmp/ipk/io.github.sarahahzub.chromium_1.1.39_arm_${MODE}.ipk" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Chromium 1.1.39 webOS 26 (${MODE})" --notes "BUFFERSTREAM + lowDelayMode/isGameMode + bloqueo de decodificador para LG OLED C3 / webOS 11.2.0." --latest=false
+          gh release create "$TAG" "/tmp/ipk/io.github.sarahahzub.chromium_1.1.39_arm_${MODE}.ipk" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Chromium 1.1.39 webOS 26 (${MODE})" --notes "BUFFERSTREAM + lowDelayMode/isGameMode + bloqueo inteligente por audio real para LG OLED C3 / webOS 11.2.0." --latest=false
