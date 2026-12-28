@@ -5,10 +5,11 @@ on:
       mode:
         description: "Modo compilado para webOS 26 (11.2.0)"
         type: choice
-        default: directmedia_smooth
+        default: bufferstream_gamemode
         options:
-          - directmedia_smooth
-          - bufferstream_wpe
+          - bufferstream_gamemode
+          - directmedia_keep_game
+          - directmedia_keep_lowdelay
 permissions:
   contents: write
 jobs:
@@ -34,43 +35,44 @@ jobs:
           p, mode = sys.argv[1], sys.argv[2]
           with open(p, "r", encoding="utf-8") as f:
               s = f.read()
-          if mode == "directmedia_smooth":
-              old1 = '  smp_buffer = strstr(opts, "smp=game") == NULL;'
-              new1 = '  smp_buffer = 0;'
-              assert s.count(old1) == 1
-              s = s.replace(old1, new1, 1)
-              old2 = '  L("smp load%s: %s", c ? " (BUFFERSTREAM)" : " (NDL\'s game player)", msg);'
-              new2 = (
+          old_sb = '  smp_buffer = strstr(opts, "smp=game") == NULL;'
+          assert s.count(old_sb) == 1
+          if mode == "bufferstream_gamemode":
+              s = s.replace(old_sb, '  smp_buffer = 1;', 1)
+              old_na = '"\\"needAudio\\":false,\\"queryPosition\\":false,"'
+              new_na = '"\\"needAudio\\":false,\\"queryPosition\\":false,\\"lowDelayMode\\":true,\\"videoInfo\\":{\\"isGameMode\\":true},"'
+              assert s.count(old_na) == 1
+              s = s.replace(old_na, new_na, 1)
+          else:
+              s = s.replace(old_sb, '  smp_buffer = 0;', 1)
+              old_log = '  L("smp load%s: %s", c ? " (BUFFERSTREAM)" : " (NDL\'s game player)", msg);'
+              if mode == "directmedia_keep_game":
+                  key_old, key_new = '\\"lowDelayMode\\":true', '\\"lowDelayMode\\":false'
+                  n_old, n_new = 19, 20
+              else:
+                  key_old, key_new = '\\"isGameMode\\":true', '\\"isGameMode\\":false'
+                  n_old, n_new = 17, 18
+              new_log = (
                   '  char *g = NULL;\n'
                   '  if (!c && !live && strstr(msg, "DIRECTMEDIA-ES-PLAYER")) {\n'
                   '    g = malloc(strlen(msg) + 64);\n'
                   '    if (g) {\n'
                   '      const char *src = msg; char *dst = g;\n'
                   '      while (*src) {\n'
-                  '        if (!strncmp(src, "\\"lowDelayMode\\":true", 19)) { memcpy(dst, "\\"lowDelayMode\\":false", 20); dst += 20; src += 19; }\n'
-                  '        else if (!strncmp(src, "\\"isGameMode\\":true", 17)) { memcpy(dst, "\\"isGameMode\\":false", 18); dst += 18; src += 17; }\n'
+                  f'        if (!strncmp(src, "{key_old}", {n_old})) {{ memcpy(dst, "{key_new}", {n_new}); dst += {n_new}; src += {n_old}; }}\n'
                   '        else *dst++ = *src++;\n'
                   '      }\n'
                   '      *dst = 0; msg = g;\n'
                   '    }\n'
                   '  }\n'
-                  '  L("smp load%s: %s", c ? " (BUFFERSTREAM)" : " (DIRECTMEDIA smooth)", msg);'
+                  f'  L("smp load%s: %s", c ? " (BUFFERSTREAM)" : " ({mode})", msg);'
               )
-              assert s.count(old2) == 1
-              s = s.replace(old2, new2, 1)
-              old3 = '  free(c);\n  return r;'
-              new3 = '  free(c);\n  free(g);\n  return r;'
-              assert s.count(old3) == 1
-              s = s.replace(old3, new3, 1)
-          elif mode == "bufferstream_wpe":
-              old_es = '"\\"esInfo\\":{\\"pauseAtDecodeTime\\":true,\\"ptsToDecode\\":0,\\"seperatedPTS\\":true},\\"format\\":\\"RAW\\",\\"provider\\":\\"Chrome\\""'
-              new_es = '"\\"esInfo\\":{\\"pauseAtDecodeTime\\":false,\\"ptsToDecode\\":0,\\"seperatedPTS\\":true},\\"format\\":\\"RAW\\",\\"provider\\":\\"wpebrowser\\""'
-              assert s.count(old_es) == 1
-              s = s.replace(old_es, new_es, 1)
-              old_na = '"\\"needAudio\\":false,\\"queryPosition\\":false,"'
-              new_na = '"\\"needAudio\\":true,\\"queryPosition\\":false,\\"lowDelayMode\\":false,\\"transmission\\":{\\"contentsType\\":\\"LIVE\\"},"'
-              assert s.count(old_na) == 1
-              s = s.replace(old_na, new_na, 1)
+              assert s.count(old_log) == 1
+              s = s.replace(old_log, new_log, 1)
+              old_ret = '  free(c);\n  return r;'
+              new_ret = '  free(c);\n  free(g);\n  return r;'
+              assert s.count(old_ret) == 1
+              s = s.replace(old_ret, new_ret, 1)
           with open(p, "w", encoding="utf-8") as f:
               f.write(s)
           PY
@@ -100,7 +102,6 @@ jobs:
           arm-linux-gnueabi-gcc -shared -fPIC -Wl,-soname,libwayland-client.so.0 -o "$W/libwayland-client.so" "$W/stub.c"
           arm-linux-gnueabi-gcc -O2 -Wall -fPIE -pie -U_FORTIFY_SOURCE -I"$W" -I"$W/inc" -o /tmp/ipk/cnrun source/package/launcher/cnrun.c "$W/webos-foreign-protocol.c" "$W/wayland-protocol.c" -L"$W" -lwayland-client -ldl -lpthread -rdynamic
           arm-linux-gnueabi-strip /tmp/ipk/cnrun
-          ls -lh /tmp/ipk/cnrun
           sudo cp /tmp/ipk/cnrun /tmp/ipk/data/usr/palm/applications/io.github.sarahahzub.chromium/bin/run
           sudo chmod 755 /tmp/ipk/data/usr/palm/applications/io.github.sarahahzub.chromium/bin/run
       - name: Parchear bin/run.sh
@@ -118,7 +119,7 @@ jobs:
           assert s.count(n1) == 1 and s.count(n2) == 1
           opts = ["hdr=off", "esaudio=off", "memprofile=full"]
           extra = []
-          if mode == "directmedia_smooth":
+          if mode != "bufferstream_gamemode":
               opts.append("smp=game")
               extra.append("unset CN_MEDIA_BUFFERED")
           lines = [
@@ -154,4 +155,4 @@ jobs:
           MODE: ${{ inputs.mode }}
         run: |
           TAG="v1.1.39-hwtest-${MODE}-${GITHUB_RUN_NUMBER}"
-          gh release create "$TAG" "/tmp/ipk/io.github.sarahahzub.chromium_1.1.39_arm_${MODE}.ipk" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Chromium 1.1.39 HW Test (${MODE})" --notes "Prueba (${MODE}) compilada con gcc-arm-linux-gnueabi para LG OLED C3 / webOS 11.2.0." --latest=false
+          gh release create "$TAG" "/tmp/ipk/io.github.sarahahzub.chromium_1.1.39_arm_${MODE}.ipk" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Chromium 1.1.39 HW Test (${MODE})" --notes "Prueba (${MODE}) para LG OLED C3 / webOS 11.2.0." --latest=false
